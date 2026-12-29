@@ -1,0 +1,246 @@
+diff -ru a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+--- a/ggml/src/ggml-backend.cpp	2026-12-29 23:52:43.106218100 +0300
++++ b/ggml/src/ggml-backend.cpp	2026-12-29 23:52:43.231203300 +0300
+@@ -2373,8 +2373,26 @@
+     }
+ }
+ 
++// RAF: where the time of a graph goes, printed every RAF_TIMING graphs
++struct raf_timing {
++    int     every  = 0;
++    int     graphs = 0;
++    int64_t total = 0, cpu = 0, inputs_cpu = 0, inputs_dev = 0, submit = 0;
++    int64_t n_cpu = 0, n_dev = 0;
++    raf_timing() { const char * e = getenv("RAF_TIMING"); every = e ? atoi(e) : 0; }
++};
++static raf_timing raf_t;
++
++// RAF: with postponed experts (see llm_graph_context::build_moe_ffn) a CPU split without inputs runs while the device computes:
++// it reads only host tensors that earlier CPU splits have written, and host reads of the device are synchronized when they are copied
++static bool raf_cpu_overlap() {
++    static const bool on = getenv("RAF_DEFER") != NULL;
++    return on;
++}
++
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
++    const int64_t raf_t0 = raf_t.every ? ggml_time_us() : 0;
+     struct ggml_backend_sched_split * splits = sched->splits;
+ 
+     int prev_backend_id = -1;
+@@ -2386,7 +2404,9 @@
+ 
+         // ensure the previous split's async work has completed before we start
+         // this split, the allocator may have reused buffer regions across splits
+-        if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
++        const bool raf_is_cpu = split_backend_id == sched->n_backends - 1;
++        const int64_t raf_a = raf_t.every ? ggml_time_us() : 0;
++        if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id && !(raf_is_cpu && raf_cpu_overlap())) {
+             if (sched->events[prev_backend_id][sched->cur_copy] != NULL) {
+                 ggml_backend_event_synchronize(sched->events[prev_backend_id][sched->cur_copy]);
+             } else {
+@@ -2417,8 +2437,15 @@
+             }
+         }
+ 
++        const int64_t raf_b = raf_t.every ? ggml_time_us() : 0;
+         if (!sched->callback_eval) {
+             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
++            if (raf_t.every) {
++                const int64_t raf_c = ggml_time_us();
++                (raf_is_cpu ? raf_t.inputs_cpu : raf_t.inputs_dev) += raf_b - raf_a;
++                (raf_is_cpu ? raf_t.cpu        : raf_t.submit)     += raf_c - raf_b;
++                (raf_is_cpu ? raf_t.n_cpu      : raf_t.n_dev)      += 1;
++            }
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
+@@ -2464,6 +2491,16 @@
+         prev_backend_id = split_backend_id;
+     }
+ 
++    if (raf_t.every) {
++        raf_t.total += ggml_time_us() - raf_t0;
++        if (++raf_t.graphs == raf_t.every) {
++            const double n = 1000.0*raf_t.graphs;
++            fprintf(stderr, "RAF_TIMING ms/graph: total %.1f | cpu experts %.1f (%.0f splits) | wait before cpu %.1f | wait and copy before device %.1f (%.0f splits) | device submit %.1f\n",
++                raf_t.total/n, raf_t.cpu/n, (double) raf_t.n_cpu/raf_t.graphs, raf_t.inputs_cpu/n, raf_t.inputs_dev/n, (double) raf_t.n_dev/raf_t.graphs, raf_t.submit/n);
++            const int every = raf_t.every; raf_t = raf_timing(); raf_t.every = every;
++        }
++    }
++
+     return GGML_STATUS_SUCCESS;
+ }
+ 
+diff -ru a/src/llama-graph.cpp b/src/llama-graph.cpp
+--- a/src/llama-graph.cpp	2026-12-29 23:52:43.142121000 +0300
++++ b/src/llama-graph.cpp	2026-12-29 23:52:43.267173700 +0300
+@@ -2703,6 +2703,21 @@
+     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
+     ggml_build_forward_expand(gf, cur);
+ 
++    // RAF: expert deferral (after KTransformers, SOSP'25). Of the experts that the CPU computes, the RAF_DEFER best ones are added in this
++    // layer and the others one layer later. Here, after the attention and the router of this layer are queued on the device, the CPU
++    // computes the experts that the previous layer left, instead of waiting for the device. The model graph adds them (raf_late):
++    // it knows the norms that follow the experts, so it can add exactly what the previous layer missed.
++    static const int raf_now = getenv("RAF_DEFER") ? atoi(getenv("RAF_DEFER")) : -1;
++    // RAF: the CPU computes only the RAF_KEEP best experts: a worse one that is not in the MoE cache is skipped
++    static const int raf_keep_env = getenv("RAF_KEEP") ? atoi(getenv("RAF_KEEP")) : 0;
++    const int64_t raf_keep = raf_keep_env > 0 && raf_keep_env < n_expert_used ? raf_keep_env : n_expert_used;
++    const auto raf_prev = raf_carry;
++    raf_carry = {};
++    raf_late  = raf_prev;
++    if (raf_prev.experts != nullptr) {
++        ggml_build_forward_expand(gf, raf_prev.experts);
++    }
++
+     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
+     const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
+         moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
+@@ -2875,13 +2890,43 @@
+         return experts;
+     };
+ 
++    const bool raf_defer = arch == LLM_ARCH_GEMMA4 && raf_now >= 0 && raf_now < n_expert_used && n_tokens == 1 && n_outputs == 1 && il + 1 < n_layer && cache.cpu_ids != nullptr &&
++        !weight_before_ffn && down_exps_b == nullptr && post_exp_norm == nullptr;
++
++    llama_moe_cache_lookup raf_cache = cache;
++    if (raf_defer) {
++        raf_cache.cpu_ids = nullptr; // the cached experts only, the others read as zero
++    }
++
+     ggml_tensor * experts = cache.slots == nullptr ?
+         build_experts(cur, selected_experts, nullptr, true) :
+-        moe_cache->build_experts(*this, cache, cur, selected_experts,
++        moe_cache->build_experts(*this, raf_cache, cur, selected_experts,
+                 [](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, void * user_data) {
+                     return (*static_cast<decltype(build_experts) *>(user_data))(cur, ids, mm_ids, cached);
+                 }, &build_experts);
+ 
++    ggml_tensor * raf_part = nullptr;
++    if (raf_defer) {
++        ggml_build_forward_expand(gf, experts); // as in llama_moe_cache::build_experts: the device computes while the CPU does
++        auto part = [&](int64_t first, int64_t count) {
++            ggml_tensor * ids = ggml_view_2d(ctx0, selected_experts, count, n_tokens, selected_experts->nb[1], first*selected_experts->nb[0]);
++            ggml_tensor * mm  = ggml_view_2d(ctx0, cache.cpu_ids,    count, n_tokens, cache.cpu_ids->nb[1],    first*cache.cpu_ids->nb[0]);
++            return build_experts(cur, ids, mm, false);
++        };
++        if (raf_now > 0) {
++            raf_part = ggml_mul(ctx0, part(0, raf_now), ggml_view_3d(ctx0, weights, 1, raf_now, n_tokens, weights->nb[1], weights->nb[2], 0));
++            cb(raf_part, "ffn_moe_now_weighted", il);
++            ggml_build_forward_expand(gf, raf_part);
++        } else {
++            // the CPU copy of the expert input and the ids must exist before the next layer needs them
++            ggml_build_forward_expand(gf, cache.cpu_ids);
++        }
++        if (raf_keep > raf_now) {
++            raf_carry.experts = part(raf_now, raf_keep - raf_now); // added to the graph by the next layer
++            raf_carry.weights = ggml_view_3d(ctx0, weights, 1, raf_keep - raf_now, n_tokens, weights->nb[1], weights->nb[2], raf_now*weights->nb[1]);
++        }
++    }
++
+     if (down_exps_b) {
+         experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
+         cb(experts, "ffn_moe_down_biased", il);
+@@ -2935,6 +2980,16 @@
+         ggml_build_forward_expand(gf, moe_out);
+     }
+ 
++    auto raf_add = [&](ggml_tensor * w) {
++        for (int64_t i = 0; i < w->ne[1]; ++i) {
++            moe_out = ggml_add(ctx0, moe_out, ggml_view_2d(ctx0, w, n_embd, n_tokens, w->nb[2], i*w->nb[1]));
++            ggml_build_forward_expand(gf, moe_out);
++        }
++    };
++    if (raf_part != nullptr) {
++        raf_add(raf_part);
++    }
++
+     if (n_expert_used_il == 1) {
+         // avoid returning a non-contiguous tensor
+         moe_out = ggml_cont(ctx0, moe_out);
+diff -ru a/src/llama-graph.h b/src/llama-graph.h
+--- a/src/llama-graph.h	2026-12-29 23:52:43.156124300 +0300
++++ b/src/llama-graph.h	2026-12-29 23:52:43.282239000 +0300
+@@ -1188,6 +1188,11 @@
+     const llama_cross            * cross;
+     const llama_moe_cache        * moe_cache;
+ 
++    // RAF: experts that a MoE layer leaves to the next one (see build_moe_ffn), and the ones that the last build_moe_ffn call took over
++    struct raf_deferred { ggml_tensor * experts = nullptr; ggml_tensor * weights = nullptr; };
++    mutable raf_deferred raf_carry;
++    mutable raf_deferred raf_late;
++
+     const llama_hadamard * hdmd;
+ 
+     ggml_tensor * layer_inp_dev;
+diff -ru a/src/models/gemma4.cpp b/src/models/gemma4.cpp
+--- a/src/models/gemma4.cpp	2026-12-29 23:52:43.197207800 +0300
++++ b/src/models/gemma4.cpp	2026-12-29 23:52:43.322321600 +0300
+@@ -234,6 +234,9 @@
+     ggml_tensor * inp_prune_keep = nullptr;
+     ggml_tensor * inp_out_ids = prune_shared ? nullptr : build_inp_out_ids();
+ 
++    // RAF: what the FFN of the previous layer was computed from, to add the experts that it left out (see build_moe_ffn)
++    struct { ggml_tensor * moe = nullptr; ggml_tensor * mlp = nullptr; ggml_tensor * out = nullptr; } raf_ffn;
++
+     for (int il = 0; il < n_layer; ++il) {
+         if (prune_shared && il == (int) hparams.n_layer_kv_from_start) {
+             ggml_tensor * full     = inp_attn->self_attn_mask.raw;
+@@ -375,6 +378,7 @@
+ 
+         // feed-forward network
+         const bool is_moe_layer = model.layers[il].ffn_gate_inp != nullptr;
++        ggml_tensor * raf_delta = nullptr;
+         if (is_moe_layer) {
+             // MLP (shared exp)
+             ggml_tensor * cur_mlp = build_norm(attn_out,
+@@ -418,6 +422,7 @@
+                     LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX,
+                     il, logits,
+                     model.layers[il].ffn_gate_up_exps);
++            ggml_tensor * raf_moe = cur_moe;
+             cur_moe = build_norm(cur_moe,
+                     model.layers[il].ffn_post_norm_2, nullptr,
+                     LLM_NORM_RMS, il);
+@@ -425,6 +430,26 @@
+ 
+             cur = ggml_add(ctx0, cur_mlp, cur_moe);
+             cb(cur, "ffn_moe_combined", il);
++
++            if (raf_late.experts != nullptr) {
++                // the output of the previous FFN with all its experts, minus the output that was added without them
++                const auto & prev = model.layers[il - 1];
++                ggml_tensor * late = ggml_mul(ctx0, raf_late.experts, raf_late.weights);
++                ggml_tensor * full = raf_ffn.moe;
++                for (int64_t i = 0; i < late->ne[1]; ++i) {
++                    full = ggml_add(ctx0, full, ggml_view_2d(ctx0, late, n_embd, late->ne[2], late->nb[2], i*late->nb[1]));
++                }
++                full = build_norm(full, prev.ffn_post_norm_2, nullptr, LLM_NORM_RMS, il);
++                full = ggml_add(ctx0, raf_ffn.mlp, full);
++                full = build_norm(full, prev.ffn_post_norm, nullptr, LLM_NORM_RMS, il);
++                raf_delta = ggml_sub(ctx0, full, raf_ffn.out);
++                if (prev.out_scale) {
++                    raf_delta = ggml_mul(ctx0, raf_delta, prev.out_scale);
++                }
++                cb(raf_delta, "ffn_moe_late", il);
++            }
++            raf_ffn.moe = raf_moe;
++            raf_ffn.mlp = cur_mlp;
+         } else {
+             cur = build_norm(attn_out,
+                     model.layers[il].ffn_norm, nullptr,
+@@ -443,9 +468,13 @@
+                 model.layers[il].ffn_post_norm, nullptr,
+                 LLM_NORM_RMS, -1);
+         cb(cur, "ffn_post_norm", il);
++        raf_ffn.out = cur;
+ 
+         // residual connection
+         cur = ggml_add(ctx0, cur, attn_out);
++        if (raf_delta != nullptr) {
++            cur = ggml_add(ctx0, cur, raf_delta);
++        }
+ 
+         // per-layer embedding
+         if (inp_per_layer) {

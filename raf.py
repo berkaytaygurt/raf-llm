@@ -18,6 +18,9 @@ ayar = dict(VARSAYILAN)
 if os.path.exists(AYAR_YOLU):
     with open(AYAR_YOLU, encoding='utf-8-sig') as f:
         ayar.update(json.load(f))
+for _k in ('model', 'llama'):                                                 # programin klasorune gore yazilmis yollar da olur
+    if ayar[_k] and not os.path.isabs(ayar[_k]):
+        ayar[_k] = os.path.join(KOK, ayar[_k]).replace('\\', '/')
 MOTOR = f"http://127.0.0.1:{ayar['port'] + 1}"
 
 
@@ -90,12 +93,37 @@ class Kart:
                 pass
 
 
+def hizli_var():
+    """Hizli yazma yalniz Raf'in kendi motorunda var (yama/ klasoru); resmi llama.cpp'de secenek gosterilmez."""
+    return os.path.isfile(os.path.join(os.path.dirname(ayar['llama']), 'raf-motor.txt'))
+
+
 class Motor:
     """llama-server'i acar, sinirlar, gozler."""
     surec = tutac = is_ = None
     kart_once, kart_model = 0, None
-    durum, hata, basladi, hiz = 'kapali', '', 0, None
+    durum, hata, basladi, hiz, uyari = 'kapali', '', 0, None, ''
     kilit = threading.RLock()
+
+    def cevre(self):
+        c = {**os.environ,
+             # Surucu bazen modelin ~1 GB'ini kart yerine RAM'e koyuyor (oyundan sonra goruldu) ve hiz 5 kat dusuyor.
+             'GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM': '1'}
+        if ayar.get('hizli') and hizli_var():
+            # 8 uzmandan en onemli 5'i hemen, 6. ve 7. bir katman sonra eklenir; 8. kartta yoksa hic calismaz.
+            c.update(RAF_DEFER='5', RAF_KEEP='7')
+        return c
+
+    def tasan(self):
+        """Modelin karta sigmayip RAM'e tasan kismi (GB). Olculemezse 0."""
+        if not (WIN and self.surec):
+            return 0
+        try:
+            c = subprocess.run(['powershell', '-NoProfile', '-Command', "(Get-Counter '\\GPU Process Memory(pid_%d*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object CookedValue -Sum | %% { [int]($_.Sum/1MB) }" % self.surec.pid],
+                               capture_output=True, text=True, errors='replace', timeout=30, creationflags=0x08000000).stdout.strip()
+            return int(c) / 1024 if c.isdigit() else 0
+        except (OSError, subprocess.TimeoutExpired):
+            return 0
 
     def aygit(self):
         """Laptopta iki ekran karti olabilir (Intel + NVIDIA). NVIDIA varsa yalniz onu kullan, yoksa motor kendisi secsin."""
@@ -117,14 +145,14 @@ class Motor:
 
     def baslat(self):
         with self.kilit:
-            self.kapat(); self.hata, self.basladi, self.durum, self.kart_model = '', time.time(), 'aciliyor', None
+            self.kapat(); self.hata, self.basladi, self.durum, self.kart_model, self.uyari = '', time.time(), 'aciliyor', None, ''
             self.kart_once = kart.dolu or 0                                     # kartta baskalarinin kullandigi yer
             for ad, yol in (('Model dosyası', ayar['model']), ('llama-server', ayar['llama'])):
                 if not os.path.isfile(yol):
                     self.durum, self.hata = 'hata', f'{ad} bulunamadı: {yol or "(boş)"}. ayarlar.json dosyasındaki yolu düzelt.'
                     return
             try:
-                self.surec = subprocess.Popen(self.komut(), stdout=subprocess.DEVNULL, stderr=open(os.path.join(KOK, 'motor.log'), 'w'), creationflags=0x08000000 if WIN else 0)
+                self.surec = subprocess.Popen(self.komut(), stdout=subprocess.DEVNULL, stderr=open(os.path.join(KOK, 'motor.log'), 'w'), creationflags=0x08000000 if WIN else 0, env=self.cevre())
             except OSError as e:
                 self.durum, self.hata = 'hata', f'Motor açılamadı: {e}'
                 return
@@ -140,6 +168,9 @@ class Motor:
                     motora('/v1/chat/completions', {'messages': [{'role': 'system', 'content': KISILIK}, {'role': 'user', 'content': 'Merhaba! Kısaca kendini tanıt.'}], 'max_tokens': 40, 'chat_template_kwargs': {'enable_thinking': False}}, 120).read()
                     if self.surec is s:
                         self.kart_model, self.durum = max(0, (kart.dolu or 0) - self.kart_once), 'hazir'
+                        t = self.tasan()
+                        if t > .9:
+                            self.uyari = f"Modelin {t:.1f} GB'ı karta sığmadı, bu yüzden yavaş yazacak. Ekran kartını kullanan oyunu ya da programı kapatıp yeniden aç."
                     break
             except OSError:
                 pass
@@ -238,7 +269,7 @@ class Sayfa(http.server.BaseHTTPRequestHandler):
                 return self.yolla(f.read(), tur='text/html; charset=utf-8')
         if self.path == '/durum':
             t, b = ram_durumu()
-            return self.yolla({'durum': motor.durum, 'hata': motor.hata, 'gecen': round(time.time() - motor.basladi) if motor.durum in ('aciliyor', 'isiniyor') else 0, 'hiz': motor.hiz,
+            return self.yolla({'durum': motor.durum, 'hata': motor.hata, 'uyari': motor.uyari, 'hizli_var': hizli_var(), 'hizli': bool(ayar.get('hizli')), 'gecen': round(time.time() - motor.basladi) if motor.durum in ('aciliyor', 'isiniyor') else 0, 'hiz': motor.hiz,
                                'mod': ayar['mod'], 'ram': ayar['ram'], 'raf': ayar['raf'], 'model': os.path.basename(ayar['model']), 'model_gb': os.path.getsize(ayar['model']) / 2**30 if os.path.isfile(ayar['model']) else 0,
                                'model_ram': motor.ram(), 'ram_toplam': t, 'ram_bos': b, 'kart_dolu': kart.dolu, 'kart_model': motor.kart_model, 'kart_toplam': kart.toplam})
         self.yolla({'hata': 'yok'}, 404)
@@ -263,15 +294,18 @@ class Sayfa(http.server.BaseHTTPRequestHandler):
         mod = v.get('mod')
         if mod not in ('sakin', 'normal', 'kendim'):
             return self.yolla({'hata': 'böyle bir mod yok'}, 400)
-        eski, yeni = ayar['raf'], MODLAR.get(mod) or {'ram': min(max(float(v.get('ram', ayar['ram'])), 2), 32), 'raf': min(max(int(v.get('raf', ayar['raf'])), 0), 16000)}
+        eski, yeni = (ayar['raf'], bool(ayar.get('hizli'))), MODLAR.get(mod) or {'ram': min(max(float(v.get('ram', ayar['ram'])), 2), 32), 'raf': min(max(int(v.get('raf', ayar['raf'])), 0), 16000)}
         ayar.update(yeni, mod=mod)
+        if 'hizli' in v:
+            ayar['hizli'] = bool(v['hizli'])
         with open(AYAR_YOLU, 'w', encoding='utf-8') as f:
             json.dump(ayar, f, ensure_ascii=False, indent=2)
-        if ayar['raf'] != eski:
+        degisti = (ayar['raf'], bool(ayar.get('hizli'))) != eski
+        if degisti:
             motor.baslat()
         else:
             motor.sinirla()
-        self.yolla({'yeniden': ayar['raf'] != eski})
+        self.yolla({'yeniden': degisti})
 
     def sohbet(self, v):
         if motor.durum != 'hazir':

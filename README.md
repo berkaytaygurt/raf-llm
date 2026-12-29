@@ -15,7 +15,7 @@ Raf modeli küçültmez, **yerleştirir**:
 | | Boyut | TurkishMMLU (900 lise sorusu) | Yazma hızı |
 |---|---|---|---|
 | Gemma 4 E4B (4 GB'a sığan küçük model) | 5,0 GB | %54,9 | 44 parça/sn |
-| **Gemma 4 26B, Raf ile** | 12,7 GB | **%74,8** | 9-11 parça/sn |
+| **Gemma 4 26B, Raf ile** | 12,7 GB | **%74,8** | 10 parça/sn, hızlı modda 13-14 |
 | Gemma 4 26B, dizilmemiş | 12,7 GB | %74,0 | 8 parça/sn |
 
 Son iki satır aynı modeldir. Aradaki 0,8 puan şans payı içindedir, yani uzmanları dizmek modeli bozmuyor.
@@ -35,12 +35,13 @@ Konu değişince karttaki raf da değişir.
 1. **Dizme (`diz.py`):** uzmanlar dosyada çok çalışandan aza doğru yan yana konur. Sayılar değişmez, yerleri değişir. Böylece aynı RAM'e daha çok iş sığar.
 2. **RAM sınırı (`raf.py`):** Windows'a "bu program en fazla 3 GB tutsun" denir.
 3. **Kart rafı:** llama.cpp'nin hazır MoE önbelleği (`--moe-cache-mib`) açılır. Rafta olmayan uzmanı işlemci hesaplar, karta taşımak çok daha yavaştır.
+4. **Sonraya bırakma (`yama/`):** işlemci, kart bir sonraki katmanı hesaplarken boş beklemesin diye önemsiz uzmanları o arada hesaplar. Geç gelen katkı, kendi katmanının ölçüsüyle eklenir. Fikir [KTransformers](https://github.com/kvcache-ai/ktransformers) makalesinden, uygulama Gemma 4 için yeniden yazıldı.
 
 ## Kurulum
 
 Windows, NVIDIA ekran kartı (4 GB), 16 GB RAM, SSD ve [Python 3.9+](https://www.python.org/downloads/) gerekir. Ek Python paketi gerekmez. Diskte kurulum sırasında 26 GB yer lazım.
 
-1. **Motor:** [llama.cpp b13735](https://github.com/ggml-org/llama.cpp/releases/tag/b13735) sayfasından `llama-b13735-bin-win-vulkan-x64.zip` dosyasını indirip bir klasöre aç.
+1. **İndir:** bu sayfada yeşil **Code** düğmesinden **Download ZIP** de, bir klasöre aç. Raf'ın motoru içinde gelir (`raf-motor-win-x64.zip`), ilk açılışta kendiliğinden kurulur.
 2. **Model:** [unsloth/gemma-4-26B-A4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) sayfasından `gemma-4-26B-A4B-it-UD-Q3_K_M.gguf` dosyasını indir (12,7 GB).
 3. **Diz** (bir kere, birkaç dakika sürer):
 
@@ -49,7 +50,7 @@ Windows, NVIDIA ekran kartı (4 GB), 16 GB RAM, SSD ve [Python 3.9+](https://www
    ```
 
    Bitince ilk dosyayı silebilirsin.
-4. **Aç:** `baslat.bat` dosyasına çift tıkla. İlk açılışta iki yolu sorar: dizilmiş model ve `llama-server.exe`. Yarım dakika sonra `http://localhost:8800` hazır olur.
+4. **Aç:** `baslat.bat` dosyasına çift tıkla. İlk açılışta dizilmiş modelin yolunu sorar. Yarım dakika sonra `http://localhost:8800` hazır olur.
 
 ## Modlar
 
@@ -60,6 +61,8 @@ Windows, NVIDIA ekran kartı (4 GB), 16 GB RAM, SSD ve [Python 3.9+](https://www
 | **Kendim** | sen seçersin | | |
 
 Sakin ile Normal arasında geçiş anında olur, model yeniden açılmaz. "Kendim" modunda karttaki rafı da değiştirebilirsin.
+
+**"Hızlı yazsın" kutucuğu** yazmayı dörtte bir kadar hızlandırır. Kapalı gelir, çünkü cevaplar çok az değişebilir (aşağıdaki ölçüme bak).
 
 Yan taraftaki üç raf süs değil: her kitap 0,25 GB ve modelin o an gerçekten nerede durduğunu gösterir.
 
@@ -84,6 +87,26 @@ Hepsi aynı laptopta yapıldı: RTX 3050 Laptop (4 GB), i7-11370H (4 çekirdek),
 | Dizme + 4,5 GB sınır | 4,5 GB | 8,4 |
 | + 450 MB kart rafı | 4,5 GB | 11,0 |
 | + 3 GB sınır (Sakin mod) | **3 GB** | **10,1** |
+| + "Hızlı yazsın" | **3 GB** | **13-14** |
+
+**Hızlı mod zekâyı düşürüyor mu?** (TurkishMMLU'dan 108 soru, üç cümle düşünerek, 4,5 GB RAM)
+
+| | Doğru | Yazma |
+|---|---|---|
+| Normal | 93 | 12,7 |
+| Hızlı | 92 | 16,2 |
+
+100 soruda aynı şıkkı seçtiler. Daha hassas bir ölçümde (sohbet metninde şaşırma puanı, düşük iyi) normal 2,16-2,19, hızlı 2,26 çıktı: fark var ama küçük.
+
+**Küçültmek zekâyı düşürüyor mu?** (aynı 899 soru, düşünmeden, yazdığı harfe göre)
+
+| | Puan |
+|---|---|
+| Gemma 4 26B, Google'ın sunucusunda, sıkıştırılmamış | %71,9 |
+| Bu dosya (3 bit, dizilmiş) | %74,4 |
+| Gemma 4 E4B | %50,5 |
+
+Bizimkinin yüksek çıkması "daha iyi" demek değildir, sunucudaki ayarlar farklı olabilir. Söyleyebildiğimiz: 3 bite inmenin ölçülebilir bir kaybını görmedik.
 
 **Bilgisayar doluyken** (Sakin mod, RAM başka bir programla dolduruldu)
 
@@ -114,6 +137,10 @@ Toplam hız değişmez, soranlar bunu bölüşür. Çok kişinin ara sıra kulla
 - **Yardımcı tahminci (MTP):** en iyi ayarında tahminlerin %70'i tuttu ama hız yerinde saydı, çünkü her tahmini yine işlemcideki uzmanlar kontrol ediyor.
 - **Eksik uzmanı karta taşımak:** hız 12'den 3,3'e düştü.
 
+## Benzer çalışmalar
+
+Çok çalışan uzmanı hızlı belleğe koyma fikri yeni değil: [MoE-Infinity](https://arxiv.org/abs/2401.14361), [Fiddler](https://arxiv.org/abs/2402.07033), [KTransformers](https://github.com/kvcache-ai/ktransformers) ve [HOBBIT](https://arxiv.org/abs/2411.01433) bunu daha güçlü makineler için yapıyor. Raf'ın farkı: 4 GB kart ve 3 GB RAM'e göre ayarlanması, uzmanların model dosyasının içinde dizilmesi, Türkçe ölçüm ve çift tıkla açılan bir program olması.
+
 ## Bilinen sınırlar
 
 - **Uzun metin yavaş okunur:** saniyede 35 parça kadar. İki sayfalık yazı yarım dakikayı bulur.
@@ -142,6 +169,7 @@ Sayfa yalnızca kendi bilgisayarından açılır. "İnternette ara" kapalıyken 
 
 - `diz.py` reorders the experts inside the GGUF by how often they are used. Weights are moved, not changed.
 - `raf.py` caps the working set of the model (3 GB by default, Windows only), turns on llama.cpp's built-in MoE cache for the hot experts, and serves a local chat page. Standard library only.
+- `yama/` patches llama.cpp so that the CPU computes the least important experts while the GPU works on the next layer (expert deferral). Optional, off by default: 13-14 tokens/s, 92 vs 93 of 108 questions.
 - Result: RAM 9.3 GB → 3 GB, 8.4 → 10.1 tokens/s, and the same TurkishMMLU score as the original order (74.8% vs 74.0% on 900 questions, within noise). The 4B model that fits on the same GPU scores 54.9%.
 
 - Optional web search (off by default, no API key) with cited sources.

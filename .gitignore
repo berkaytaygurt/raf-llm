@@ -3,3 +3,4 @@ ayarlar.json
 *.log
 .env
 __pycache__/
+motor/

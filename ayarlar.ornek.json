@@ -1,9 +1,10 @@
 {
   "model": "C:/modeller/gemma-4-26B-A4B-dizili.gguf",
-  "llama": "C:/llama/llama-server.exe",
+  "llama": "motor/llama-server.exe",
   "port": 8800,
   "baglam": 4096,
   "mod": "sakin",
   "ram": 3.0,
-  "raf": 450
+  "raf": 450,
+  "hizli": false
 }

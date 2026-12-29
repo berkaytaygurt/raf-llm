@@ -59,6 +59,9 @@ button{cursor:pointer;background:none;border:0;padding:0}
 .mod input{position:absolute;inset:0;opacity:0;cursor:pointer;margin:0}
 .mod label:has(:checked){background:var(--dugme);color:var(--dugme-yazi);font-weight:600}
 .mod label:has(:focus-visible){outline:2px solid var(--soguk);outline-offset:2px}
+.hizli{display:flex;gap:9px;align-items:flex-start;font-size:14px;margin-top:11px;cursor:pointer}
+.hizli input{accent-color:var(--dugme);width:15px;height:15px;margin:3px 0 0;flex:none}
+.hizli small{display:block;font-size:12.5px;line-height:1.45;color:var(--soluk)}
 #kendim{padding-top:6px}
 #kendim label{display:block;font-size:13.5px;margin-bottom:8px}
 #kendim label span{display:flex;justify-content:space-between}
@@ -163,6 +166,7 @@ details.dusunce div{white-space:pre-wrap;border-left:2px solid var(--cizgi);padd
     <label><input type="radio" name="mod" value="kendim">Kendim</label>
   </div>
   <p class="not" id="modNot"></p>
+  <label class="hizli" id="hizliSatir" hidden><input type="checkbox" id="hizli"><span>Hızlı yazsın<small>Dörtte bir kadar hızlı. Cevaplar çok az değişebilir. Açıp kapatınca model yeniden açılır.</small></span></label>
   <div id="kendim" hidden>
     <label><span>Modelin RAM'i <output id="ramO"></output></span><input id="ramS" type="range" min="2" max="10" step="0.5"></label>
     <label><span>Karttaki raf <output id="rafO"></output></span><input id="rafS" type="range" min="0" max="1000" step="50"></label>
@@ -328,9 +332,10 @@ async function durumAl() {
     if (d.kart_toplam) { const bos = d.kart_toplam - d.kart_dolu; const km = Math.min(d.kart_model || 0, d.kart_dolu); rafDiz($('kartR'), d.kart_toplam, km, d.kart_dolu - km); $('kartY').textContent = km ? `model ${ye(km)}, boş ${ye(bos)} GB` : `${ye(bos)} GB boş` } else $('kartY').textContent = 'ölçülemiyor';
     if (d.ram_toplam) { const m = d.model_ram || 0; rafDiz($('ramR'), d.ram_toplam, m, Math.max(0, d.ram_toplam - d.ram_bos - m)); $('ramY').textContent = m ? `model ${ye(m)}, boş ${ye(d.ram_bos)} GB` : `${ye(d.ram_bos)} GB boş` }
     if (d.model_gb) { rafDiz($('ssdR'), d.model_gb, d.model_gb, 0); $('ssdY').textContent = `modelin tamamı, ${ye(d.model_gb)} GB` }
+    $('hizliSatir').hidden = !d.hizli_var; if (document.activeElement !== $('hizli') || d.durum === 'hazir') $('hizli').checked = d.hizli;
     if (modSecim === null) modGoster(d.mod); else notYaz();
   }
-  const h = $('modelHata'); if (d.durum === 'hata' && d.hata) { if (!h) { const p = oge('p', 'hata not', d.hata); p.id = 'modelHata'; const b = oge('button', '', 'Yeniden dene'); b.style.textDecoration = 'underline'; b.onclick = () => gonder('/yeniden', {}); p.append(' ', b); $('modNot').before(p) } } else if (h) h.remove();
+  const h = $('modelHata'); const sorun = d.durum === 'hata' ? d.hata : d.durum === 'hazir' ? d.uyari : ''; if (sorun) { if (!h) { const p = oge('p', 'hata not', sorun); p.id = 'modelHata'; const b = oge('button', '', d.durum === 'hata' ? 'Yeniden dene' : 'Yeniden aç'); b.style.textDecoration = 'underline'; b.onclick = () => gonder('/yeniden', {}); p.append(' ', b); $('modNot').before(p) } } else if (h) h.remove();
   dugme();
 }
 const gonder = async (yol, v) => { try { const c = await fetch(yol, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(v)}); return await c.json() } catch { return {hata: 1} } finally { durumAl() } };
@@ -346,6 +351,7 @@ function notYaz() {
 }
 document.querySelectorAll('[name=mod]').forEach(r => r.onchange = () => { modGoster(r.value); if (r.value !== 'kendim') gonder('/ayar', {mod: r.value}) });
 $('ramS').oninput = $('rafS').oninput = notYaz;
+$('hizli').onchange = () => gonder('/ayar', {mod: son.mod, ram: son.ram, raf: son.raf, hizli: $('hizli').checked});
 $('uygula').onclick = async () => { $('uygula').textContent = 'Uygulanıyor'; await gonder('/ayar', {mod: 'kendim', ram: +$('ramS').value, raf: +$('rafS').value}); $('uygula').textContent = 'Uygula'; notYaz() };
 
 ciz(); durumAl(); setInterval(durumAl, 2500); if (matchMedia('(min-width:861px)').matches) $('metin').focus();
