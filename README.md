@@ -105,6 +105,10 @@ Sayfa yalnızca kendi bilgisayarından açılır, yazdıkların dışarı gitmez
 - [Gemma 4](https://huggingface.co/google/gemma-4-26B-A4B-it) (Google) ve [Unsloth](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF)'un 3 bitlik hâli
 - [TurkishMMLU](https://huggingface.co/datasets/AYueksel/TurkishMMLU): Türkçe sınav soruları
 
+## Lisans
+
+[MIT](LICENSE). Kodu istediğin gibi kullanabilirsin. Gemma modeli ve llama.cpp kendi lisanslarıyla gelir.
+
 ## English
 
 **raf-llm** ("raf" is Turkish for *shelf*) runs Gemma 4 26B A4B on a laptop with a 4 GB GPU and 16 GB of RAM, while you keep using the laptop.
