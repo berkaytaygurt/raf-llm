@@ -91,6 +91,14 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 details.dusunce{margin-bottom:12px;color:var(--soluk);font-size:14.5px}
 details.dusunce summary{cursor:pointer}
 details.dusunce div{white-space:pre-wrap;border-left:2px solid var(--cizgi);padding-left:13px;margin-top:6px;max-height:280px;overflow-y:auto}
+.kaynaklar{margin:14px 0 0;padding:11px 0 0;border-top:1px solid var(--cizgi);list-style:none;font-size:14px;counter-reset:k}
+.kaynaklar li{counter-increment:k;display:flex;gap:9px;margin-bottom:3px}
+.kaynaklar li::before{content:counter(k);font-family:var(--rakam);color:var(--soguk);min-width:10px}
+.kaynaklar a{color:var(--murekkep);text-decoration-color:var(--cizgi);text-underline-offset:3px;overflow-wrap:anywhere}
+.kaynaklar a:hover{text-decoration-color:currentColor}
+.kaynaklar span{color:var(--soluk)}
+.yazi a.no{font:600 .72em var(--rakam);vertical-align:.42em;text-decoration:none;padding:0 2px}
+.bilgi{color:var(--soluk);font-size:14px;margin:0 0 10px}
 .yazi{overflow-wrap:anywhere}
 .yazi>:first-child{margin-top:0}.yazi>:last-child{margin-bottom:0}
 .yazi p,.yazi ul,.yazi ol{margin:0 0 .85em}
@@ -117,6 +125,7 @@ details.dusunce div{white-space:pre-wrap;border-left:2px solid var(--cizgi);padd
 #metin{display:block;width:100%;border:0;background:none;resize:none;outline:0;max-height:220px;min-height:26px;padding:0}
 #metin::placeholder{color:var(--soluk)}
 .kutu .sira{display:flex;justify-content:space-between;align-items:center;margin-top:9px}
+.tikler{display:flex;flex-wrap:wrap;gap:4px 20px}
 .dusun{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--soluk);cursor:pointer}
 .dusun input{accent-color:var(--dugme);width:15px;height:15px;margin:0}
 #gonder{background:var(--dugme);color:var(--dugme-yazi);font-weight:600;font-size:15px;padding:7px 19px;border-radius:8px}
@@ -167,7 +176,7 @@ details.dusunce div{white-space:pre-wrap;border-left:2px solid var(--cizgi);padd
   <div id="akis"><div class="sutun" id="liste" aria-live="off"></div></div>
   <form id="yaz"><div class="sutun kutu">
     <textarea id="metin" rows="1" placeholder="Bir şey sor" aria-label="Mesajın"></textarea>
-    <div class="sira"><label class="dusun" title="Zor sorularda daha doğru, ama daha yavaş"><input type="checkbox" id="dusun">Önce düşünsün</label><button id="gonder" disabled>Gönder</button></div>
+    <div class="sira"><div class="tikler"><label class="dusun" title="Arama kelimeleri Bing'e ve Google Haberler'e gider. Sohbetin kendisi gitmez."><input type="checkbox" id="internet">İnternette ara</label><label class="dusun" title="Zor sorularda daha doğru, ama daha yavaş"><input type="checkbox" id="dusun">Önce düşünsün</label></div><button id="gonder" disabled>Gönder</button></div>
   </div></form>
 </main>
 
@@ -226,7 +235,7 @@ const ORNEK = ['Osmanlı Devleti neden geriledi? Kısaca anlat.', 'Ev arkadaşı
 function ciz() {
   const l = $('liste'); l.replaceChildren();
   if (!acik || !acik.m.length) {
-    const b = oge('div'); b.id = 'bos'; b.append(oge('h1', '', 'Ne merak ediyorsun?'), oge('p', '', 'Model bu bilgisayarda çalışıyor. Yazdıkların internete çıkmıyor, internet olmasa da cevap verir.'));
+    const b = oge('div'); b.id = 'bos'; b.append(oge('h1', '', 'Ne merak ediyorsun?'), oge('p', '', 'Model bu bilgisayarda çalışıyor, internet olmasa da cevap verir. Sen "İnternette ara" demedikçe hiçbir şey dışarı gitmez.'));
     const u = oge('ul'); for (const o of ORNEK) { const x = oge('button', '', o); x.onclick = () => yolla(o); const li = oge('li'); li.append(x); u.append(li) } b.append(u); l.append(b);
   } else acik.m.forEach((m, i) => l.append(mesajCiz(m, i)));
   const g = $('gecmis'); g.replaceChildren();
@@ -241,9 +250,12 @@ function mesajCiz(m, i) {
   const d = oge('article', 'mesaj ' + (m.rol === 'ben' ? 'ben' : 'model'));
   if (m.rol === 'ben') { d.append(oge('div', 'govde', m.metin)); return d }
   if (m.dusunce) { const t = oge('details', 'dusunce'); t.append(oge('summary', '', m.metin || m.bitti ? 'Nasıl düşündü?' : 'Düşünüyor'), oge('div', '', m.dusunce)); if (!m.metin && !m.bitti) t.open = true; d.append(t) }
-  if (m.metin) { const y = oge('div', 'yazi'); y.innerHTML = bicim(m.metin); d.append(y) }
+  if (m.not) d.append(oge('p', 'bilgi', m.not));
+  const guvenli = (m.kaynak || []).map(k => /^https?:\/\//.test(k.url) ? k : {...k, url: '#'});
+  if (m.metin) { const y = oge('div', 'yazi'); y.innerHTML = bicim(m.metin); if (guvenli.length) numarala(y, guvenli); d.append(y) }
+  if (guvenli.length && m.bitti) { const u = oge('ol', 'kaynaklar'); u.setAttribute('aria-label', 'Kaynaklar'); for (const k of guvenli) { const li = oge('li'), s = oge('div'), a = oge('a', '', k.ad); a.href = k.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; s.append(a, ' ', oge('span', '', k.site)); li.append(s); u.append(li) } d.append(u) }
   if (m.hata) d.append(oge('p', 'hata', m.hata));
-  if (!m.metin && !m.hata && !m.bitti && !m.dusunce) d.append(oge('div', 'bekle', m.okuyor && m.okuyor[1] > 150 ? `Okuyor: ${m.okuyor[1]} parçanın ${m.okuyor[0]} kadarı bitti` : 'Okuyor'));
+  if (!m.metin && !m.hata && !m.bitti && !m.dusunce) d.append(oge('div', 'bekle', m.adim ? m.adim : m.okuyor && m.okuyor[1] > 150 ? `Okuyor: ${m.okuyor[1]} parçanın ${m.okuyor[0]} kadarı bitti` : 'Okuyor'));
   if (m.bitti || m.hata) {
     const a = oge('div', 'alt'), b = m.bitti || {};
     if (b.hiz) { const h = oge('span', '', `${ye(b.hiz)} parça/sn`); h.title = `${b.parca} parça yazdı, ${b.okunan} parça okudu (${ye(b.okuma, 0)} parça/sn). Bir parça aşağı yukarı yarım kelime.`; a.append(h) }
@@ -255,6 +267,10 @@ function mesajCiz(m, i) {
     d.append(a);
   }
   return d;
+}
+function numarala(y, kaynak) {                                  // [1] yazan yerler kaynagin baglantisi olur
+  const g = document.createTreeWalker(y, NodeFilter.SHOW_TEXT), t = []; while (g.nextNode()) if (/\[\d+(,\s*\d+)*\]/.test(g.currentNode.data) && !g.currentNode.parentElement.closest('code,a')) t.push(g.currentNode);
+  for (const n of t) n.replaceWith(...n.data.split(/(\[\d+(?:,\s*\d+)*\])/).flatMap(p => { const m = p.match(/^\[([\d,\s]+)\]$/); if (!m) return [p]; return m[1].split(',').map(x => { const k = kaynak[+x - 1]; if (!k) return ''; const a = oge('a', 'no', String(+x)); a.href = k.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = k.ad; return a }) }));
 }
 async function kopya(b, t) { try { await navigator.clipboard.writeText(t); b.textContent = 'Kopyalandı' } catch { b.textContent = 'Kopyalanamadı' } setTimeout(() => b.textContent = 'Kopyala', 1500) }
 $('liste').addEventListener('click', e => { const b = e.target.closest('[data-kod]'); if (b) kopya(b, b.closest('.kod').querySelector('code').textContent) });
@@ -271,18 +287,18 @@ async function uret() {
   const s = acik, m = {rol: 'model', metin: ''}, giden = s.m.map(x => ({rol: x.rol, metin: x.metin})); s.m.push(m); kes = new AbortController(); altta = true; ciz(); dugme(); enAlt(true);
   let sira = false; const tazele = () => { if (sira) return; sira = true; requestAnimationFrame(() => { sira = false; if (acik !== s) return; const e = $('liste').lastElementChild, y = mesajCiz(m, s.m.length - 1); if (e) e.replaceWith(y); enAlt() }) };
   try {
-    const c = await fetch('/sohbet', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mesajlar: giden, dusun: $('dusun').checked}), signal: kes.signal});
+    const c = await fetch('/sohbet', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mesajlar: giden, dusun: $('dusun').checked, internet: $('internet').checked}), signal: kes.signal});
     if (!c.ok) throw new Error((await c.json().catch(() => ({}))).hata || 'Program cevap vermedi.');
     const o = c.body.getReader(), z = new TextDecoder(); let a = '';
     for (;;) {
       const {done, value} = await o.read(); if (done) break;
       a += z.decode(value, {stream: true}); const p = a.split('\n'); a = p.pop();
-      for (const q of p) { if (!q) continue; const d = JSON.parse(q); if (d.okuyor) m.okuyor = d.okuyor; if (d.dusunce) m.dusunce = (m.dusunce || '') + d.dusunce; if (d.yazi) { m.metin += d.yazi; document.body.classList.add('yaziyor') } if (d.hata) m.hata = d.hata; if (d.bitti) m.bitti = d.bitti }
+      for (const q of p) { if (!q) continue; const d = JSON.parse(q); if ('adim' in d) m.adim = d.adim; if (d.kaynak) m.kaynak = d.kaynak; if (d.not) m.not = d.not; if (d.okuyor) m.okuyor = d.okuyor; if (d.dusunce) m.dusunce = (m.dusunce || '') + d.dusunce; if (d.yazi) { m.metin += d.yazi; document.body.classList.add('yaziyor') } if (d.hata) m.hata = d.hata; if (d.bitti) m.bitti = d.bitti }
       tazele();
     }
     if (!m.bitti && !m.hata) m.hata = 'Cevap yarıda kesildi. Yeniden yazdırabilirsin.';
   } catch (e) { if (e.name === 'AbortError') m.bitti = {durdu: true}; else m.hata = e.message === 'Failed to fetch' ? 'Programa ulaşılamıyor. Raf penceresi kapanmış olabilir.' : e.message }
-  delete m.okuyor; kes = null; document.body.classList.remove('yaziyor'); sakla(); ciz(); dugme(); enAlt();
+  delete m.okuyor; delete m.adim; kes = null; document.body.classList.remove('yaziyor'); sakla(); ciz(); dugme(); enAlt();
 }
 
 /* ---- yazma yeri ---- */
